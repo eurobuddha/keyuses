@@ -151,7 +151,7 @@
         <button class="btn btn-sec" id="installBtn" onclick="installFull()">Install KeyUses MiniDapp</button>
     </div>
 
-    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses · lint v0.1.55</div>
+    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses · lint v0.1.56</div>
 </div>
 
 <script>
@@ -169,7 +169,7 @@ try {
             HAS_MDS = true;
             document.getElementById("controls").classList.remove("hidden");
             document.getElementById("noNode").classList.add("hidden");
-            if (MDS.log) MDS.log("KeyUses lint v0.1.55 ready");
+            if (MDS.log) MDS.log("KeyUses lint v0.1.56 ready");
         }
     });
 } catch(e){}
@@ -238,7 +238,7 @@ function joinAndRender(localKeys, usageArr, archiveTip, reuseByAddr){
     var byPk = {};
     usageArr.forEach(function(u){ if (u && u.publickey) byPk[String(u.publickey).toUpperCase()] = u; });
 
-    var rows = [], anyRisk = false, anyReuse = false, recommended = 0, maxReuse = 0;
+    var rows = [], anyRisk = false, anyReuse = false, recommended = 0, maxReuse = 0, multi = 0;
     var classicCount = 0, blkCount = 0;
     localKeys.forEach(function(k, i){
         var local = Number(k.uses);
@@ -256,12 +256,13 @@ function joinAndRender(localKeys, usageArr, archiveTip, reuseByAddr){
         // count-based risk signal (classic only): chain proves MORE signatures than the node's counter
         var risk = !blk && st.sigs > local;
         if (risk) anyRisk = true;
+        if (!confirmedReuse && !risk && st.sigs >= 2) multi++;   // 2+ signatures: never green
         if (!blk) recommended = Math.max(recommended, Math.max(st.sigs, local));
         rows.push({ i:i+1, blk:blk, addr:addr, local:local, sigs:st.sigs, coins:st.coins,
                     risk:risk, reused:confirmedReuse, reuseCount:(rinfo?Number(rinfo.reuse_count):0) });
     });
 
-    renderVerdict(anyRisk, anyReuse, recommended, maxReuse, { classic: classicCount, blk: blkCount });
+    renderVerdict(anyRisk, anyReuse, recommended, maxReuse, { classic: classicCount, blk: blkCount }, multi);
     renderRows(rows);
     var cov = document.getElementById("coverage");
     cov.textContent = (archiveTip
@@ -274,7 +275,7 @@ function joinAndRender(localKeys, usageArr, archiveTip, reuseByAddr){
     document.getElementById("results").classList.remove("hidden");
 }
 
-function renderVerdict(anyRisk, anyReuse, recommended, maxReuse, schemes){
+function renderVerdict(anyRisk, anyReuse, recommended, maxReuse, schemes, multi){
     var el = document.getElementById("verdict");
     var reco = recommended + KEYUSES_MARGIN;
     var blkNote = '<div class="reco"><label>Block-as-keyuses keys</label>'
@@ -328,6 +329,14 @@ function renderVerdict(anyRisk, anyReuse, recommended, maxReuse, schemes){
             + '<li>Never run two signers on one seed; never re-sync below true usage; use one authoritative counter.</li>'
             + '</ul></div>'
             + recoBox;
+    } else if (multi){
+        el.className = "verdict warn";
+        el.innerHTML = '<h2>⚠ Key signed more than once — not proven safe</h2>'
+            + '<p><strong>' + multi + '</strong> of your keys have signed in 2 or more blocks. That is safe only if every '
+            + 'signature used a fresh one-time leaf. Your node\'s counter is ahead of the chain and the witness archive '
+            + 'found no leaf signed twice, but the archive cannot see every past signature (nothing before Aug 2024). '
+            + 'If this seed was ever restored with too low a <code>keyuses</code>, run on two devices, or rolled back, '
+            + 'treat it as re-used and <strong>move the funds to a brand-new seed</strong>.</p>' + recoBox;
     } else {
         el.className = "verdict ok";
         el.innerHTML = '<h2>✓ No re-use detected</h2>'
@@ -343,6 +352,7 @@ function renderRows(rows){
         var cls, chip;
         if (r.reused) { cls = "risk"; chip = "RE-USED" + (r.reuseCount > 0 ? " ×" + r.reuseCount : ""); }
         else if (r.risk) { cls = "risk"; chip = "AT RISK"; }
+        else if (r.sigs > 1) { cls = "warn"; chip = "USED ×" + r.sigs; }   // 2+ signatures: never green
         else { cls = "ok"; chip = "OK"; }
         var tr = document.createElement("tr");
         var addrCell = document.createElement("td");
