@@ -178,7 +178,7 @@
         </div>
     </div>
 
-    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses Phrase v0.1.8</div>
+    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses Phrase v0.1.9</div>
 </div>
 
 <!-- derivation engine: sha3 + wordlist + core (also imported by the worker) -->
@@ -186,7 +186,7 @@
 <script src="wordlist.js"></script>
 <script src="derive.js"></script>
 <script>
-var VERSION = "0.1.8";
+var VERSION = "0.1.9";
 var AUDIT_API = "https://eurobuddha.com/keyaudit";
 var REUSE_API = "https://eurobuddha.com/reuse";
 var KEYUSES_MARGIN = 256;   // safety margin added to the recommended keyuses
@@ -439,7 +439,7 @@ function backendGet(url, cb){
 
 /* ---------- render ---------- */
 function renderResults(derived, stats, reuse, meta, balmap){
-    var rows = [], anyReuse = false, recommended = 0, maxReuse = 0, unknown = 0;
+    var rows = [], anyReuse = false, recommended = 0, maxReuse = 0, unknown = 0, multi = 0;
     derived.forEach(function(d){
         var key0x = d.address ? String(d.address).toUpperCase() : null;
         var keyMx = d.miniaddress ? String(d.miniaddress).toUpperCase() : null;
@@ -450,6 +450,7 @@ function renderResults(derived, stats, reuse, meta, balmap){
         var reused = !!(rinfo && rinfo.reused);
         if (reused){ anyReuse = true; maxReuse = Math.max(maxReuse, Number(rinfo.reuse_count) || 0); }
         var sigs = st ? st.sigs : 0, coins = st ? st.coins : 0;
+        if (!reused && sigs >= 2) multi++;
         // local MegaMMR balance (real, 0 included) beats the audit node's partial view
         var lb = balmap ? ((key0x && balmap[key0x] !== undefined) ? balmap[key0x]
                         : (keyMx ? balmap[keyMx] : undefined)) : undefined;
@@ -469,7 +470,7 @@ function renderResults(derived, stats, reuse, meta, balmap){
 
     document.getElementById("balTh").textContent = balmap ? "Balance (your MegaMMR)" : "Balance (audit-node view)";
 
-    renderVerdict(anyReuse, recommended, maxReuse, meta);
+    renderVerdict(anyReuse, recommended, maxReuse, meta, multi);
     renderRows(rows);
     renderSeedInfo(meta, derived.length);
 
@@ -494,7 +495,7 @@ function renderSeedInfo(meta, n){
         + "(the block-as-keyuses set only reproduces on a node started with <code class=\"inl\">-blockaskeyuses</code>).";
 }
 
-function renderVerdict(anyReuse, recommended, maxReuse, meta){
+function renderVerdict(anyReuse, recommended, maxReuse, meta, multi){
     var el = document.getElementById("verdict");
     var reco = recommended + KEYUSES_MARGIN;
     var tiles =
@@ -512,21 +513,28 @@ function renderVerdict(anyReuse, recommended, maxReuse, meta){
         + 'from the current block height automatically — no value to pick, nothing to get wrong.</div></div>');
 
     if (anyReuse){
-        var red = maxReuse > 3, worst = Number(maxReuse).toLocaleString();
+        var worst = Number(maxReuse).toLocaleString();
         var why = '<div class="reco" style="text-align:left"><label>Why this happens (almost always human error)</label>'
             + '<ul style="margin:0 0 0 18px; font-size:0.8rem; line-height:1.7; color:var(--text)">'
             + '<li>Two nodes/signers run on the <strong>same seed</strong> (each issues leaves 0,1,2… independently).</li>'
             + '<li>A restore/re-sync set <code class="inl">keyuses</code> <strong>below</strong> the key\'s true prior usage.</li>'
             + '<li>A wallet snapshot was <strong>rolled back</strong> past signatures already broadcast.</li></ul></div>';
-        el.className = red ? "verdict risk" : "verdict warn";
-        el.innerHTML = (red ? '<h2>⛔ Key re-use detected — migrate these funds</h2>' : '<h2>⚠ Key re-use detected — reduced security</h2>')
+        el.className = "verdict risk";   // any re-use: one is enough (29,500 stolen 2026-12-16)
+        el.innerHTML = '<h2>⛔ Key re-use detected — move these funds now</h2>'
             + '<p>One or more addresses from this seed appears in the <strong>witness-confirmed reuse list</strong>'
-            + ' (worst case: <strong>' + worst + ' uses</strong>). A one-time leaf is only secure if it signs once, so '
-            + (red ? 'at this level forging a new signature approaches practical for anyone who also obtains the raw signatures. '
-                   : 'this reuse has spent the key\'s security margin. ')
-            + 'Those raw signatures are pruned from the chain and not public today, so this is a <strong>latent</strong> '
-            + 'exposure rather than confirmed theft — but don\'t rely on it. <strong>Move all funds from the affected '
-            + 'address(es) to a wallet from a brand-new seed and retire this one.</strong></p>' + why + recoBox;
+            + ' (worst case: <strong>' + worst + ' uses</strong>). A one-time leaf is only secure if it signs once. '
+            + '<strong>One re-use is enough to forge:</strong> the earlier signatures are public in block-explorer '
+            + 'archives, and on 16 Dec 2026 a matured FutureCash stake was stolen from an address whose leaf had '
+            + 'been re-used just once. <strong>Move all funds from the affected address(es) to a wallet from a '
+            + 'brand-new seed now and retire this one.</strong></p>' + why + recoBox;
+    } else if (multi){
+        el.className = "verdict warn";
+        el.innerHTML = '<h2>⚠ Address signed more than once — not proven safe</h2>'
+            + '<p><strong>' + multi + '</strong> address(es) here have signed in 2 or more blocks. That is safe only if '
+            + 'every signature used a fresh one-time leaf. The witness archive found no leaf signed twice, but it '
+            + 'cannot see every past signature (nothing before Aug 2024). If this seed was ever restored with too '
+            + 'low a <code class="inl">keyuses</code>, run on two devices, or rolled back, treat it as re-used and '
+            + '<strong>move the funds to a brand-new seed</strong>.</p>' + recoBox;
     } else {
         el.className = "verdict ok";
         el.innerHTML = '<h2>✓ No re-use detected</h2>'
@@ -553,8 +561,9 @@ function renderRows(rows){
             tb.appendChild(head);
         }
         var cls, chip;
-        if (r.reused){ cls = r.reuseCount > 3 ? "risk" : "warn"; chip = "RE-USED" + (r.reuseCount > 0 ? " ×" + r.reuseCount : ""); }
-        else if (r.sigs > 0){ cls = "ok"; chip = "USED " + r.sigs; }
+        if (r.reused){ cls = "risk"; chip = "RE-USED" + (r.reuseCount > 0 ? " ×" + r.reuseCount : ""); }
+        else if (r.sigs > 1){ cls = "warn"; chip = "USED ×" + r.sigs; }   // 2+ signatures: never green
+        else if (r.sigs > 0){ cls = "ok"; chip = "USED 1"; }
         else { cls = "ok"; chip = "UNUSED"; }
         var tr = document.createElement("tr");
         var addrCell = document.createElement("td");

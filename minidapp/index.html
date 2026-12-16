@@ -156,14 +156,12 @@
             <p style="margin-top:8px"><strong>Re-using a leaf</strong> — signing two different transactions with the
             same one-time key — <strong>weakens</strong> that key. A one-time signature only stays secure if it
             signs once; each reuse leaks more of the secret, so forging a fresh signature becomes progressively
-            easier — roughly <strong>exponentially</strong> with the number of reuses. One reuse meaningfully
-            reduces the security margin; many reuses can make forgery practical.</p>
-            <p style="margin-top:8px">This is <strong>not</strong> an instant “anyone can drain it” break. To
-            actually forge, an attacker also needs the <strong>raw signature values</strong> (which are pruned from
-            the chain and not publicly available) <em>and</em> a purpose-built forging harness. So a re-used key is
-            best treated as a <strong>latent vulnerability that grows with each reuse</strong> — not a guaranteed
-            loss. The safe response is to migrate the funds to a fresh seed, and the more times a key has been
-            re-used, the more urgent that becomes.</p>
+            easier — roughly <strong>exponentially</strong> with the number of reuses. In practice
+            <strong>one reuse is already enough</strong> to forge.</p>
+            <p style="margin-top:8px">The earlier signatures are <strong>public</strong>: block-explorer archives
+            keep every witness, and forging tools are in active use. On 16 Dec 2026 a matured FutureCash stake was
+            stolen one block after it paid out, from an address whose leaf had been re-used just once. Treat any
+            re-used key as <strong>compromised</strong> and move its funds to a fresh seed straight away.</p>
             <p style="margin-top:8px">It almost always comes from <strong>human error</strong>, not a Minima bug:</p>
             <ul style="margin:6px 0 0 18px; line-height:1.7">
                 <li>Running <strong>two nodes/signers on the same seed</strong> (each issues leaves 0,1,2… on its own).</li>
@@ -176,7 +174,7 @@
         </div>
     </div>
 
-    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses v0.1.55</div>
+    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses v0.1.56</div>
 </div>
 
 <script>
@@ -185,7 +183,7 @@ var REUSE_API = "https://eurobuddha.com/reuse";
 var KEYUSES_MARGIN = 256;   // safety margin added to the recommended keyuses
 var MODE = "hosted";
 
-MDS.init(function(msg){ if (msg.event === "inited") MDS.log("KeyUses v0.1.55 ready"); });
+MDS.init(function(msg){ if (msg.event === "inited") MDS.log("KeyUses v0.1.56 ready"); });
 
 function setMode(m){
     MODE = m;
@@ -313,7 +311,6 @@ function renderVerdict(anyRisk, anyReuse, recommended, maxReuse, schemes){
             + (schemes && schemes.blk > 0 ? blkNote : '');
     }
     if (anyReuse){
-        var red = maxReuse > 3;
         var worst = Number(maxReuse).toLocaleString();
         var why = '<div class="reco" style="text-align:left">'
             + '<label>Why this happened (almost always human error)</label>'
@@ -322,26 +319,14 @@ function renderVerdict(anyRisk, anyReuse, recommended, maxReuse, schemes){
             + '<li>A restore/re-sync set <code>keyuses</code> <strong>below</strong> the key\'s true prior usage.</li>'
             + '<li>A wallet snapshot was <strong>rolled back</strong> past signatures already broadcast.</li>'
             + '</ul></div>';
-        if (red){
-            el.className = "verdict risk";
-            el.innerHTML = '<h2>⛔ Key re-use detected — migrate your funds</h2>'
-                + '<p>One or more of your keys has signed several transactions with the <strong>same one-time '
-                + 'leaf</strong> (worst case: <strong>' + worst + ' uses</strong>). Each reuse leaks more of that '
-                + 'key, so forging a new signature gets <strong>exponentially easier</strong> — at this level it '
-                + 'approaches practical for anyone who also obtains the raw signatures. Those signatures are pruned '
-                + 'from the chain and not publicly available today, so this is a <strong>latent</strong> exposure, '
-                + 'not a confirmed theft — but it should not be relied on. <strong>Move all funds from the affected '
-                + 'address(es) to a wallet from a brand-new seed, and retire the old key.</strong></p>' + why;
-        } else {
-            el.className = "verdict warn";
-            el.innerHTML = '<h2>⚠ Key re-use detected — reduced security</h2>'
-                + '<p>One or more of your keys has signed more than once with the <strong>same one-time leaf</strong> '
-                + '(worst case: <strong>' + worst + ' uses</strong>). A one-time key is only fully secure if it '
-                + 'signs once, so this reuse reduces its security margin. Forging still requires the raw signature '
-                + 'values (pruned from the chain, not public) plus purpose-built tooling, so it is not an immediate '
-                + 'loss — but the margin is gone and further reuse compounds it. <strong>Migrate the affected funds '
-                + 'to a fresh seed as a precaution</strong> and don\'t sign from the old key again.</p>' + why;
-        }
+        el.className = "verdict risk";   // any re-use: one is enough (29,500 stolen 2026-12-16)
+        el.innerHTML = '<h2>⛔ Key re-use detected — move your funds now</h2>'
+            + '<p>One or more of your keys has signed more than once with the <strong>same one-time leaf</strong> '
+            + '(worst case: <strong>' + worst + ' uses</strong>). <strong>One re-use is enough to forge:</strong> '
+            + 'the earlier signatures are public in block-explorer archives, and on 16 Dec 2026 a matured '
+            + 'FutureCash stake was stolen from an address whose leaf had been re-used just once. '
+            + '<strong>Move all funds from the affected address(es) to a wallet from a brand-new seed now, '
+            + 'and retire the old key.</strong></p>' + why;
     } else if (anyRisk){
         el.className = "verdict risk";
         el.innerHTML = '<h2>⚠ Re-use detected — this node\'s key is at risk</h2>'
@@ -376,7 +361,7 @@ function renderRows(rows){
     var tb = document.getElementById("rows"); tb.innerHTML = "";
     rows.forEach(function(r){
         var cls, chip;
-        if (r.reused) { cls = r.reuseCount > 3 ? "risk" : "warn"; chip = "RE-USED" + (r.reuseCount > 0 ? " ×" + r.reuseCount : ""); }
+        if (r.reused) { cls = "risk"; chip = "RE-USED" + (r.reuseCount > 0 ? " ×" + r.reuseCount : ""); }
         else if (r.risk) { cls = "risk"; chip = "AT RISK"; }
         else { cls = "ok"; chip = "OK"; }
         var tr = document.createElement("tr");
