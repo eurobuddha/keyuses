@@ -26,7 +26,10 @@ import org.minima.utils.json.JSONObject;
  *        way Minima does, looks it up, and returns per-key spend stats. Misses are zero-filled.
  *        { status:true, archive_tip:<block>, keys:[ {publickey,address,spend_blocks,spent_coins,firstblock,lastblock} ] }
  *
- *   GET /keyaudit/health  -> { status:true, addresses:N, archive_tip:<block> }
+ *   GET /keyaudit/health  -> { status:true, addresses:N, archive_tip:<block>, witness_from:<block|-1> }
+ *
+ * witness_from (start-up arg --witnessfrom <block>) is the first block the witness-confirmed reuse list
+ * covers; every response carries it so the dapps can tell a fully checked key from one with older history.
  *
  * `spend_blocks` (distinct blocks the address was spent in) ~ number of times the key signed.
  * The dapp compares that against the node's local `uses`. Only public data is served.
@@ -43,6 +46,10 @@ public class KeyUsesServer {
     static volatile String REUSE_FILE = null;
     static volatile long REUSE_MTIME = 0;
     static long ARCHIVE_TIP = -1;
+    // First block the witness-confirmed reuse list covers (witnesses before it were never harvested).
+    // A key whose FIRST signature is at or after this block has had every signature checked for a
+    // repeated leaf. -1 = not configured: callers then treat multi-signature history as unchecked.
+    static long WITNESS_FROM = -1;
     static final int MAX_KEYS = 256;
     static final java.util.regex.Pattern PUBKEY = java.util.regex.Pattern.compile("^0x[0-9A-Fa-f]{64}$");
 
@@ -51,6 +58,7 @@ public class KeyUsesServer {
         int port = Integer.parseInt(a.getOrDefault("port", "3010"));
         String indexFile = a.getOrDefault("index", "coin_index.tsv");
         REUSE_FILE = a.get("reuse"); // CSV: miniaddress,signature_count,balance (header allowed)
+        WITNESS_FROM = Long.parseLong(a.getOrDefault("witnessfrom", "-1")); // block the reuse list's witnesses start at
 
         loadIndex(indexFile);
         loadReuse();
@@ -148,7 +156,7 @@ public class KeyUsesServer {
         String query = ex.getRequestURI().getRawQuery();
 
         if (path.endsWith("/health")) {
-            send(ex, 200, "{\"status\":true,\"addresses\":" + INDEX.size() + ",\"archive_tip\":" + ARCHIVE_TIP + "}");
+            send(ex, 200, "{\"status\":true,\"addresses\":" + INDEX.size() + ",\"archive_tip\":" + ARCHIVE_TIP + ",\"witness_from\":" + WITNESS_FROM + "}");
             return;
         }
 
@@ -216,6 +224,7 @@ public class KeyUsesServer {
         JSONObject resp = new JSONObject();
         resp.put("status", true);
         resp.put("archive_tip", ARCHIVE_TIP);
+        resp.put("witness_from", WITNESS_FROM);
         resp.put("keys", out);
         // Tells the caller the per-key `reused` fields above are authoritative, so it can skip the
         // separate /reuse call. Absent on older deployments — clients must fall back, not assume.
@@ -301,6 +310,7 @@ public class KeyUsesServer {
         JSONObject resp = new JSONObject();
         resp.put("status", true);
         resp.put("archive_tip", ARCHIVE_TIP);
+        resp.put("witness_from", WITNESS_FROM);
         resp.put("addresses", out);
         send(ex, 200, resp.toString());
     }

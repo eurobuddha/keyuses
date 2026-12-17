@@ -60,6 +60,7 @@
         .chip.ok { background: rgba(74,222,128,0.12); color: var(--ok); }
         .chip.risk { background: rgba(248,113,113,0.14); color: var(--risk); }
         .chip.warn { background: rgba(251,191,36,0.14); color: var(--warn); }
+        .chip.info { background: rgba(232,230,227,0.08); color: var(--text-dim); }
         .tablewrap { overflow-x: auto; }
         .status { margin-top: 14px; padding: 12px; border-radius: 10px; font-size: 0.8rem; display:none; }
         .status.show { display:block; } .status.error { background: rgba(248,113,113,0.08); border: 1px solid rgba(248,113,113,0.2); color: var(--risk); }
@@ -151,7 +152,7 @@
         <button class="btn btn-sec" id="installBtn" onclick="installFull()">Install KeyUses MiniDapp</button>
     </div>
 
-    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses · lint v0.1.56</div>
+    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses · lint v0.1.57</div>
 </div>
 
 <script>
@@ -169,7 +170,7 @@ try {
             HAS_MDS = true;
             document.getElementById("controls").classList.remove("hidden");
             document.getElementById("noNode").classList.add("hidden");
-            if (MDS.log) MDS.log("KeyUses lint v0.1.56 ready");
+            if (MDS.log) MDS.log("KeyUses lint v0.1.57 ready");
         }
     });
 } catch(e){}
@@ -218,7 +219,7 @@ function handleHosted(localKeys){
             setBusy(false);
             var reuseByAddr = {};
             if (rd && rd.results) rd.results.forEach(function(r){ if (r.address) reuseByAddr[String(r.address).toUpperCase()] = r; });
-            joinAndRender(localKeys, keyRows, data.archive_tip, reuseByAddr);
+            joinAndRender(localKeys, keyRows, data.archive_tip, reuseByAddr, data.witness_from);
         });
     });
 }
@@ -233,8 +234,10 @@ function rowStats(u){
     return { sigs: Number(sigs), coins: Number(coins) };
 }
 
-function joinAndRender(localKeys, usageArr, archiveTip, reuseByAddr){
+function joinAndRender(localKeys, usageArr, archiveTip, reuseByAddr, witnessFrom){
     reuseByAddr = reuseByAddr || {};
+    // First block the witness-confirmed reuse list covers (backend `witness_from`; absent or -1 = unknown).
+    var wf = Number(witnessFrom), wfKnown = wf > 0;
     var byPk = {};
     usageArr.forEach(function(u){ if (u && u.publickey) byPk[String(u.publickey).toUpperCase()] = u; });
 
@@ -256,13 +259,20 @@ function joinAndRender(localKeys, usageArr, archiveTip, reuseByAddr){
         // count-based risk signal (classic only): chain proves MORE signatures than the node's counter
         var risk = !blk && st.sigs > local;
         if (risk) anyRisk = true;
-        if (!confirmedReuse && !risk && st.sigs >= 2) multi++;   // 2+ signatures: never green
+        // 2+ signatures is normal use: each signature takes a fresh leaf. A block-as-keyuses key's leaf follows
+        // the block height, so signatures in different blocks can never share one. A classic key whose FIRST
+        // signature is inside the witness archive's coverage has had every signature checked for a repeated
+        // leaf. Only a classic key with signatures before that coverage (or coverage unknown) has history
+        // nobody can check: noted, not alarmed.
+        var fb = (u && u.firstblock !== undefined) ? Number(u.firstblock) : -1;
+        var older = !confirmedReuse && !risk && !blk && st.sigs >= 2 && !(wfKnown && fb >= wf);
+        if (older) multi++;
         if (!blk) recommended = Math.max(recommended, Math.max(st.sigs, local));
         rows.push({ i:i+1, blk:blk, addr:addr, local:local, sigs:st.sigs, coins:st.coins,
-                    risk:risk, reused:confirmedReuse, reuseCount:(rinfo?Number(rinfo.reuse_count):0) });
+                    risk:risk, reused:confirmedReuse, reuseCount:(rinfo?Number(rinfo.reuse_count):0), older:older });
     });
 
-    renderVerdict(anyRisk, anyReuse, recommended, maxReuse, { classic: classicCount, blk: blkCount }, multi);
+    renderVerdict(anyRisk, anyReuse, recommended, maxReuse, { classic: classicCount, blk: blkCount }, multi, wfKnown);
     renderRows(rows);
     var cov = document.getElementById("coverage");
     cov.textContent = (archiveTip
@@ -275,7 +285,7 @@ function joinAndRender(localKeys, usageArr, archiveTip, reuseByAddr){
     document.getElementById("results").classList.remove("hidden");
 }
 
-function renderVerdict(anyRisk, anyReuse, recommended, maxReuse, schemes, multi){
+function renderVerdict(anyRisk, anyReuse, recommended, maxReuse, schemes, multi, wfKnown){
     var el = document.getElementById("verdict");
     var reco = recommended + KEYUSES_MARGIN;
     var blkNote = '<div class="reco"><label>Block-as-keyuses keys</label>'
@@ -329,21 +339,27 @@ function renderVerdict(anyRisk, anyReuse, recommended, maxReuse, schemes, multi)
             + '<li>Never run two signers on one seed; never re-sync below true usage; use one authoritative counter.</li>'
             + '</ul></div>'
             + recoBox;
-    } else if (multi){
-        el.className = "verdict warn";
-        el.innerHTML = '<h2>⚠ Key signed more than once — not proven safe</h2>'
-            + '<p><strong>' + multi + '</strong> of your keys have signed in 2 or more blocks. That is safe only if every '
-            + 'signature used a fresh one-time leaf. Your node\'s counter is ahead of the chain and the witness archive '
-            + 'found no leaf signed twice, but the archive cannot see every past signature (nothing before Aug 2024). '
-            + 'If this seed was ever restored with too low a <code>keyuses</code>, run on two devices, or rolled back, '
-            + 'treat it as re-used and <strong>move the funds to a brand-new seed</strong>.</p>' + recoBox;
     } else {
         el.className = "verdict ok";
         el.innerHTML = '<h2>✓ No re-use detected</h2>'
             + '<p>For every key, your node\'s counter is at or ahead of what the chain shows it has signed — '
             + 'so your next signatures use fresh leaves. Keep the recommended value for any future re-sync.</p>'
+            + (multi ? olderNote(multi, wfKnown) : '')
             + recoBox;
     }
+}
+
+// Classic keys with more than one signature whose history starts before the witness archive's coverage:
+// nothing found against them, and nothing the archive can check either way. Information, not a warning.
+function olderNote(n, wfKnown){
+    return '<div class="reco" style="text-align:left"><label>Older signing history</label>'
+        + '<div style="font-size:0.8rem; line-height:1.6; color:var(--text)">'
+        + '<strong>' + n + '</strong> classic key' + (n === 1 ? ' has' : 's have') + ' signed more than once '
+        + (wfKnown ? 'since before the witness archive begins (Aug 2024)' : 'and the audit service did not report where its witness coverage begins')
+        + '. Signing many times is normal: every signature takes a fresh one-time leaf, and nothing here shows a leaf '
+        + 'used twice. Signatures older than the archive simply cannot be checked. Only if this seed was ever run on '
+        + 'two devices at once, restored with too low a <code>keyuses</code>, or rolled back, consider moving its funds '
+        + 'to a new seed.</div></div>';
 }
 
 function renderRows(rows){
@@ -352,7 +368,7 @@ function renderRows(rows){
         var cls, chip;
         if (r.reused) { cls = "risk"; chip = "RE-USED" + (r.reuseCount > 0 ? " ×" + r.reuseCount : ""); }
         else if (r.risk) { cls = "risk"; chip = "AT RISK"; }
-        else if (r.sigs > 1) { cls = "warn"; chip = "USED ×" + r.sigs; }   // 2+ signatures: never green
+        else if (r.older) { cls = "info"; chip = "USED ×" + r.sigs; }   // older, uncheckable history: neutral, explained in the verdict note
         else { cls = "ok"; chip = "OK"; }
         var tr = document.createElement("tr");
         var addrCell = document.createElement("td");

@@ -70,6 +70,7 @@
         .chip.ok { background: rgba(74,222,128,0.12); color: var(--ok); }
         .chip.risk { background: rgba(248,113,113,0.14); color: var(--risk); }
         .chip.warn { background: rgba(251,191,36,0.14); color: var(--warn); }
+        .chip.info { background: rgba(232,230,227,0.08); color: var(--text-dim); }
         .tablewrap { overflow-x: auto; }
         .status { margin-top: 14px; padding: 12px; border-radius: 10px; font-size: 0.8rem; display:none; }
         .status.show { display:block; } .status.error { background: rgba(248,113,113,0.08); border: 1px solid rgba(248,113,113,0.2); color: var(--risk); }
@@ -178,7 +179,7 @@
         </div>
     </div>
 
-    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses Phrase v0.1.9</div>
+    <div class="footer">eurobuddha · Minima Ecosystem · KeyUses Phrase v0.1.10</div>
 </div>
 
 <!-- derivation engine: sha3 + wordlist + core (also imported by the worker) -->
@@ -186,7 +187,7 @@
 <script src="wordlist.js"></script>
 <script src="derive.js"></script>
 <script>
-var VERSION = "0.1.9";
+var VERSION = "0.1.10";
 var AUDIT_API = "https://eurobuddha.com/keyaudit";
 var REUSE_API = "https://eurobuddha.com/reuse";
 var KEYUSES_MARGIN = 256;   // safety margin added to the recommended keyuses
@@ -382,8 +383,11 @@ function parseAddrInput(raw){
 }
 
 /* ---------- backend audit: /keyaudit?addrs= (spend stats) + /reuse?addrs= (reuse verdict) ---------- */
+// First block the witness-confirmed reuse list covers (backend `witness_from`; -1 = not reported).
+var WITNESS_FROM = -1;
 function auditAddresses(addrs, done){
-    var stats = {};   // UPPER(addr or 0x) -> {sigs, coins, address, miniaddress}
+    var stats = {};   // UPPER(addr or 0x) -> {sigs, coins, first, address, miniaddress}
+    WITNESS_FROM = -1;   // set from this audit's reply
     var reuse = {};   // UPPER(0x address) -> {reused, reuse_count, balance}
     var chunks = [];
     for (var i = 0; i < addrs.length; i += BACKEND_CHUNK) chunks.push(addrs.slice(i, i + BACKEND_CHUNK));
@@ -396,6 +400,7 @@ function auditAddresses(addrs, done){
         var q = encodeURIComponent(chunk.join(","));
         backendGet(AUDIT_API + "?addrs=" + q, function(data){
             if (data){ reachedAudit = true;
+                if (data.witness_from !== undefined) WITNESS_FROM = Number(data.witness_from);
                 (data.addresses || []).forEach(function(u){ indexStat(stats, u); });
             }
             if (--pending === 0) finish();
@@ -416,6 +421,7 @@ function auditAddresses(addrs, done){
 function indexStat(stats, u){
     if (!u) return;
     var rec = { sigs: Number(u.spend_blocks || 0), coins: Number(u.spent_coins || 0),
+                first: (u.firstblock !== undefined ? Number(u.firstblock) : -1),
                 address: u.address, miniaddress: u.miniaddress };
     if (u.address)     stats[String(u.address).toUpperCase()] = rec;
     if (u.miniaddress) stats[String(u.miniaddress).toUpperCase()] = rec;
@@ -450,7 +456,13 @@ function renderResults(derived, stats, reuse, meta, balmap){
         var reused = !!(rinfo && rinfo.reused);
         if (reused){ anyReuse = true; maxReuse = Math.max(maxReuse, Number(rinfo.reuse_count) || 0); }
         var sigs = st ? st.sigs : 0, coins = st ? st.coins : 0;
-        if (!reused && sigs >= 2) multi++;
+        // 2+ signatures is normal use: each takes a fresh leaf. A block-as-keyuses address's leaf follows the block
+        // height, so its signatures in different blocks can never share one. A classic address whose FIRST signature
+        // is inside the witness archive's coverage has had every signature checked for a repeated leaf. Only a
+        // classic address with signatures before that coverage (or coverage unknown) has uncheckable history: noted.
+        var wfKnown = WITNESS_FROM > 0;
+        var older = !reused && sigs >= 2 && d.keysPerLevel !== 128 && !(wfKnown && st && st.first >= WITNESS_FROM);
+        if (older) multi++;
         // local MegaMMR balance (real, 0 included) beats the audit node's partial view
         var lb = balmap ? ((key0x && balmap[key0x] !== undefined) ? balmap[key0x]
                         : (keyMx ? balmap[keyMx] : undefined)) : undefined;
@@ -465,7 +477,7 @@ function renderResults(derived, stats, reuse, meta, balmap){
         if (d.keysPerLevel !== 128)
             recommended = Math.max(recommended, sigs, coins, rinfo ? (Number(rinfo.reuse_count) || 0) : 0);
         rows.push({ i: d.index + 1, kpl: d.keysPerLevel, addr: d.miniaddress || d.address, sigs: sigs, coins: coins,
-                    balance: bal, balLocal: balLocal, reused: reused, reuseCount: rinfo ? Number(rinfo.reuse_count) : 0 });
+                    balance: bal, balLocal: balLocal, reused: reused, reuseCount: rinfo ? Number(rinfo.reuse_count) : 0, older: older });
     });
 
     document.getElementById("balTh").textContent = balmap ? "Balance (your MegaMMR)" : "Balance (audit-node view)";
@@ -527,21 +539,27 @@ function renderVerdict(anyReuse, recommended, maxReuse, meta, multi){
             + 'archives, and on 16 Dec 2026 a matured FutureCash stake was stolen from an address whose leaf had '
             + 'been re-used just once. <strong>Move all funds from the affected address(es) to a wallet from a '
             + 'brand-new seed now and retire this one.</strong></p>' + why + recoBox;
-    } else if (multi){
-        el.className = "verdict warn";
-        el.innerHTML = '<h2>⚠ Address signed more than once — not proven safe</h2>'
-            + '<p><strong>' + multi + '</strong> address(es) here have signed in 2 or more blocks. That is safe only if '
-            + 'every signature used a fresh one-time leaf. The witness archive found no leaf signed twice, but it '
-            + 'cannot see every past signature (nothing before Aug 2024). If this seed was ever restored with too '
-            + 'low a <code class="inl">keyuses</code>, run on two devices, or rolled back, treat it as re-used and '
-            + '<strong>move the funds to a brand-new seed</strong>.</p>' + recoBox;
     } else {
         el.className = "verdict ok";
         el.innerHTML = '<h2>✓ No re-use detected</h2>'
             + '<p>None of this seed\'s addresses appears in the canonical reuse list. '
             + (meta.addrMode ? '' : 'Restore it with the recommended <code class="inl">keyuses</code> below so a future '
-                + 're-sync always uses fresh leaves and never re-signs a leaf the chain has already seen.') + '</p>' + recoBox;
+                + 're-sync always uses fresh leaves and never re-signs a leaf the chain has already seen.') + '</p>'
+            + (multi ? olderNote(multi, WITNESS_FROM > 0) : '') + recoBox;
     }
+}
+
+// Classic addresses that signed more than once, with history before the witness archive's coverage: nothing found
+// against them and nothing the archive can check either way. Information, not a warning.
+function olderNote(n, wfKnown){
+    return '<div class="reco" style="text-align:left"><label>Older signing history</label>'
+        + '<div style="font-size:0.8rem; line-height:1.6; color:var(--text)">'
+        + '<strong>' + n + '</strong> classic address' + (n === 1 ? ' has' : 'es have') + ' signed more than once '
+        + (wfKnown ? 'since before the witness archive begins (Aug 2024)' : 'and the audit service did not report where its witness coverage begins')
+        + '. Signing many times is normal: every signature takes a fresh one-time leaf, and nothing here shows a leaf '
+        + 'used twice. Signatures older than the archive simply cannot be checked. Only if this seed was ever run on '
+        + 'two devices at once, restored with too low a <code class="inl">keyuses</code>, or rolled back, consider moving '
+        + 'its funds to a new seed.</div></div>';
 }
 
 function renderRows(rows){
@@ -562,7 +580,8 @@ function renderRows(rows){
         }
         var cls, chip;
         if (r.reused){ cls = "risk"; chip = "RE-USED" + (r.reuseCount > 0 ? " ×" + r.reuseCount : ""); }
-        else if (r.sigs > 1){ cls = "warn"; chip = "USED ×" + r.sigs; }   // 2+ signatures: never green
+        else if (r.older){ cls = "info"; chip = "USED ×" + r.sigs; }   // older, uncheckable history: neutral, explained in the verdict note
+        else if (r.sigs > 1){ cls = "ok"; chip = "USED ×" + r.sigs; }
         else if (r.sigs > 0){ cls = "ok"; chip = "USED 1"; }
         else { cls = "ok"; chip = "UNUSED"; }
         var tr = document.createElement("tr");

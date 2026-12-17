@@ -114,6 +114,12 @@ dapp and topped up separately.
 
 Build: `javac --release 11 -cp /path/to/minima.jar backend/KeyUsesServer.java`.
 
+`--witnessfrom <block>`: the first block the witness-confirmed reuse list covers. Every reply carries
+it as `witness_from` (-1 when not set). The dapps show a classic key with 2+ signatures as fully
+checked (green) when its `firstblock` is at or after it; a key with older history gets a calm
+"older signing history" note instead. Until it is set, every classic key with 2+ signatures gets
+that note. Block-as-keyuses keys never need it (their leaf follows the block height).
+
 ## Notes / gotchas discovered
 
 - `MySQLConnect.loadFirstBlock()` / `loadLastBlock()` are **mislabeled** in Minima (their SQL is
