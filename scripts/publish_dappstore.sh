@@ -39,6 +39,7 @@ else
   echo "1/6 using existing $ZIP"
 fi
 
+SHA=$(shasum -a 256 "$ZIP" | cut -d" " -f1)   # store clients verify this; a stale hash blocks installs
 echo "2/6 upload $ZIP -> $HOST:/var/www/html/panda_dapps/"
 scp -o ConnectTimeout=25 "$ZIP" "$HOST:/var/www/html/panda_dapps/"
 
@@ -50,6 +51,7 @@ import json, shutil
 f='/var/www/html/pandadapps.json'
 shutil.copy(f, f+'.prev')
 ver=$(python3 -c "import json;print(json.dumps('$VER'))")
+sha=$(python3 -c "import json;print(json.dumps('$SHA'))")
 desc=$(python3 -c "import json;print(json.dumps('''$DESC'''))")
 d=json.load(open(f)); n=0
 for a in d['dapps']:
@@ -57,6 +59,7 @@ for a in d['dapps']:
         a['file']='https://eurobuddha.com/panda_dapps/keyuses-%s.mds.zip'%ver
         a['version']=ver
         a['description']=desc
+        a['sha256']=sha
         n+=1
 json.dump(d, open(f,'w'), indent=2)
 print('updated KeyUses entries:', n)
